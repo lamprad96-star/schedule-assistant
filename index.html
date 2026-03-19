@@ -1,0 +1,648 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0"/>
+<title>📅 일정 비서</title>
+<script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<link href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css" rel="stylesheet"/>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;}
+html,body{height:100%;background:#0a0a0f;font-family:'Pretendard','Apple SD Gothic Neo',sans-serif;color:#e8e8f0;}
+::-webkit-scrollbar{width:3px;}
+::-webkit-scrollbar-thumb{background:#2a2a3a;border-radius:4px;}
+@keyframes fadeUp{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:translateY(0)}}
+@keyframes bounce{0%,100%{transform:translateY(0)}50%{transform:translateY(-5px)}}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:0.4}}
+@keyframes slideIn{from{transform:translateX(100%)}to{transform:translateX(0)}}
+@keyframes glow{0%,100%{box-shadow:0 0 8px rgba(124,106,255,0.3)}50%{box-shadow:0 0 20px rgba(124,106,255,0.6)}}
+.tab-btn:hover{color:#a99bff!important;}
+.ev-row:hover{background:#1e1e2c!important;}
+.btn-hover:hover{opacity:0.82;}
+input[type="date"]::-webkit-calendar-picker-indicator,
+input[type="time"]::-webkit-calendar-picker-indicator{filter:invert(0.5);cursor:pointer;}
+select option{background:#16161f;}
+.toast{position:fixed;bottom:90px;left:50%;transform:translateX(-50%);background:#4ade80;color:#0a0a0f;padding:9px 22px;border-radius:24px;font-size:13px;font-weight:800;opacity:0;transition:opacity 0.3s;pointer-events:none;z-index:9999;white-space:nowrap;box-shadow:0 4px 20px rgba(74,222,128,0.4);}
+.toast.show{opacity:1;}
+.overdue{animation:pulse 2s infinite;}
+/* 하단 네비바 */
+.nav-bar{position:fixed;bottom:0;left:0;right:0;background:#12121a;border-top:1px solid #252535;display:flex;z-index:100;padding-bottom:env(safe-area-inset-bottom);}
+.nav-item{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:10px 0 8px;cursor:pointer;transition:all 0.15s;border:none;background:none;color:#6a6a8a;font-size:10px;font-family:inherit;gap:3px;}
+.nav-item.active{color:#7c6aff;}
+.nav-item:hover{color:#a99bff;}
+.nav-badge{position:absolute;top:-2px;right:-4px;background:#f87171;color:#fff;border-radius:10px;font-size:9px;font-weight:800;padding:1px 5px;min-width:16px;text-align:center;}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<div class="toast" id="toast">✅ 저장됐어요!</div>
+<script type="text/babel">
+const {useState,useEffect,useRef,useMemo}=React;
+
+const C={
+  bg:"#0a0a0f",surface:"#12121a",card:"#16161f",hover:"#1e1e2c",border:"#252535",
+  accent:"#7c6aff",accentL:"#a99bff",accentG:"rgba(124,106,255,0.15)",
+  text:"#e8e8f0",sub:"#b0b0c8",muted:"#6a6a8a",
+  success:"#4ade80",warning:"#fbbf24",danger:"#f87171",teal:"#2dd4bf",pink:"#f472b6",
+};
+const CAT={업무:"#7c6aff",회의:"#2dd4bf",개인:"#4ade80",마감:"#f87171",기타:"#f472b6"};
+const pColor={high:C.danger,mid:C.warning,low:C.teal};
+const pLabel={high:"긴급",mid:"보통",low:"여유"};
+
+const getToday=()=>new Date().toISOString().slice(0,10);
+const offset=n=>{const d=new Date();d.setDate(d.getDate()+n);return d.toISOString().slice(0,10);};
+const fmtDate=s=>{const d=new Date(s+"T00:00:00");return d.toLocaleDateString("ko-KR",{month:"long",day:"numeric",weekday:"short"});};
+const dday=s=>{const diff=Math.ceil((new Date(s+"T00:00:00")-new Date(getToday()+"T00:00:00"))/(1000*60*60*24));return diff;};
+const getNow=()=>{const d=new Date();return d.getHours()*60+d.getMinutes();};
+const timeToMin=t=>{if(!t)return0;const[h,m]=t.split(":").map(Number);return h*60+m;};
+
+const KEY="sched_v4";
+const load=()=>{try{const r=localStorage.getItem(KEY);if(r)return JSON.parse(r);}catch(e){}return null;};
+const saveStorage=(ev,td)=>{
+  try{localStorage.setItem(KEY,JSON.stringify({events:ev,todos:td}));}catch(e){}
+  const t=document.getElementById("toast");
+  if(t){t.classList.add("show");setTimeout(()=>t.classList.remove("show"),1800);}
+};
+
+const defEvents=[
+  {id:1,title:"팀 주간 회의",date:getToday(),time:"10:00",category:"회의",done:false,note:"주간 업무 공유",pinned:true},
+  {id:2,title:"기획서 제출",date:getToday(),time:"17:00",category:"마감",done:false,note:"",pinned:false},
+  {id:3,title:"점심 약속",date:getToday(),time:"12:00",category:"개인",done:true,note:"강남 스시집",pinned:false},
+  {id:4,title:"클라이언트 미팅",date:offset(1),time:"14:00",category:"회의",done:false,note:"2분기 전략 논의",pinned:false},
+  {id:5,title:"분기 보고서 마감",date:offset(3),time:"18:00",category:"마감",done:false,note:"",pinned:true},
+];
+const defTodos=[
+  {id:1,text:"1분기 성과 정리",done:false,priority:"high",date:offset(2)},
+  {id:2,text:"팀원 코드 리뷰",done:false,priority:"mid",date:null},
+  {id:3,text:"이메일 답장",done:true,priority:"low",date:null},
+  {id:4,text:"회의록 공유",done:false,priority:"high",date:getToday()},
+];
+
+const IS={background:C.hover,border:`1px solid ${C.border}`,borderRadius:10,padding:"10px 13px",color:C.text,fontSize:14,outline:"none",fontFamily:"inherit",width:"100%"};
+const CS={background:C.card,borderRadius:16,border:`1px solid ${C.border}`,padding:18};
+
+// ── 모달 ─────────────────────────────────────────────
+function Modal({onClose,title,children,wide}){
+  return(
+    <div onClick={e=>e.target===e.currentTarget&&onClose()} style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.82)",display:"flex",alignItems:"flex-end",justifyContent:"center",zIndex:500,padding:"0"}}>
+      <div style={{...CS,width:"100%",maxWidth:540,maxHeight:"88vh",overflowY:"auto",animation:"fadeUp 0.25s ease",borderRadius:"20px 20px 0 0",paddingBottom:"calc(20px + env(safe-area-inset-bottom))"}}>
+        <div style={{width:36,height:4,background:C.border,borderRadius:4,margin:"0 auto 16px"}}/>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:18}}>
+          <div style={{fontWeight:800,fontSize:16}}>{title}</div>
+          <button onClick={onClose} style={{background:"none",border:"none",color:C.muted,fontSize:24,cursor:"pointer",lineHeight:1}}>×</button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+// ── 미니 캘린더 ──────────────────────────────────────
+function CalMini({events,sel,onSel}){
+  const td=getToday();
+  const [y,setY]=useState(new Date().getFullYear());
+  const [m,setM]=useState(new Date().getMonth());
+  const first=new Date(y,m,1).getDay();
+  const days=new Date(y,m+1,0).getDate();
+  const cells=[...Array(first).fill(null),...Array.from({length:days},(_,i)=>i+1)];
+  const evDates=new Set(events.map(e=>e.date));
+  const overDates=new Set(events.filter(e=>!e.done&&e.date<td).map(e=>e.date));
+  const months=["1월","2월","3월","4월","5월","6월","7월","8월","9월","10월","11월","12월"];
+  const prev=()=>m===0?(setY(v=>v-1),setM(11)):setM(v=>v-1);
+  const next=()=>m===11?(setY(v=>v+1),setM(0)):setM(v=>v+1);
+  return(
+    <div>
+      <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:14}}>
+        <button onClick={prev} style={{background:"none",border:"none",color:C.muted,cursor:"pointer",fontSize:22,padding:"0 8px"}}>‹</button>
+        <span style={{fontWeight:800,fontSize:15}}>{y}년 {months[m]}</span>
+        <button onClick={next} style={{background:"none",border:"none",color:C.muted,cursor:"pointer",fontSize:22,padding:"0 8px"}}>›</button>
+      </div>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)",gap:3,textAlign:"center"}}>
+        {["일","월","화","수","목","금","토"].map((d,i)=><div key={d} style={{color:i===0?"#f87171":i===6?"#7c9fff":C.muted,fontSize:11,paddingBottom:8,fontWeight:700}}>{d}</div>)}
+        {cells.map((day,i)=>{
+          if(!day)return<div key={i}/>;
+          const ds=`${y}-${String(m+1).padStart(2,"0")}-${String(day).padStart(2,"0")}`;
+          const isT=ds===td,isSel=ds===sel,hasEv=evDates.has(ds),isOver=overDates.has(ds);
+          const dow=new Date(ds+"T00:00:00").getDay();
+          return(
+            <div key={i} onClick={()=>onSel(ds)} style={{
+              position:"relative",cursor:"pointer",borderRadius:10,padding:"7px 2px",
+              background:isSel?C.accent:isT?C.accentG:"transparent",
+              color:isSel?"#fff":isT?C.accentL:dow===0?"#f87171":dow===6?"#7c9fff":C.text,
+              fontWeight:isT||isSel?800:400,fontSize:13,transition:"all 0.15s",
+            }}>
+              {day}
+              {hasEv&&<div style={{position:"absolute",bottom:2,left:"50%",transform:"translateX(-50%)",width:4,height:4,borderRadius:"50%",background:isOver?C.danger:isSel?"#fff":C.accent}}/>}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+// ── AI 채팅 ──────────────────────────────────────────
+function AiChat({events,todos}){
+  const [msgs,setMsgs]=useState([{role:"assistant",text:"안녕하세요! 일정 비서예요 🤖\n일정 요약, 우선순위 정리, 일정 추천 등 뭐든 물어보세요!"}]);
+  const [input,setInput]=useState("");
+  const [loading,setLoading]=useState(false);
+  const bottomRef=useRef(null);
+  useEffect(()=>{bottomRef.current?.scrollIntoView({behavior:"smooth"});},[msgs,loading]);
+
+  const quickBtns=["오늘 일정 요약해줘","이번 주 바쁜 날은?","긴급 할 일 알려줘","내일 뭐 있어?"];
+
+  async function send(msg){
+    const m=msg||input.trim();
+    if(!m||loading)return;
+    setInput("");setMsgs(p=>[...p,{role:"user",text:m}]);setLoading(true);
+    const ctx=`오늘:${getToday()}\n[일정]\n${events.map(e=>`${e.date} ${e.time} ${e.title}(${e.category})${e.done?"[완료]":""}${e.note?" "+e.note:""}`).join("\n")}\n[할일]\n${todos.map(t=>`${t.text}(${t.priority})${t.done?"[완료]":""}${t.date?" 마감:"+t.date:""}`).join("\n")}`;
+    try{
+      const res=await fetch("https://api.anthropic.com/v1/messages",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({model:"claude-sonnet-4-20250514",max_tokens:1000,system:`당신은 친절하고 유능한 업무 일정 비서입니다.\n${ctx}\n한국어로 간결하게 이모지 활용해서 답변해주세요.`,messages:[{role:"user",content:m}]})});
+      const data=await res.json();
+      setMsgs(p=>[...p,{role:"assistant",text:data.content?.map(b=>b.text||"").join("")||"다시 시도해주세요."}]);
+    }catch{setMsgs(p=>[...p,{role:"assistant",text:"오류가 발생했어요. 인터넷 연결을 확인해주세요."}]);}
+    setLoading(false);
+  }
+
+  return(
+    <div style={{display:"flex",flexDirection:"column",height:"100%"}}>
+      <div style={{flex:1,overflowY:"auto",display:"flex",flexDirection:"column",gap:10,paddingBottom:8}}>
+        {msgs.map((m,i)=>(
+          <div key={i} style={{display:"flex",justifyContent:m.role==="user"?"flex-end":"flex-start",gap:8}}>
+            {m.role==="assistant"&&<div style={{width:30,height:30,borderRadius:"50%",background:C.accentG,border:`1.5px solid ${C.accent}`,display:"flex",alignItems:"center",justifyContent:"center",fontSize:15,flexShrink:0,marginTop:2}}>🤖</div>}
+            <div style={{maxWidth:"78%",padding:"10px 14px",borderRadius:m.role==="user"?"18px 18px 4px 18px":"18px 18px 18px 4px",background:m.role==="user"?C.accent:C.hover,color:C.text,fontSize:14,lineHeight:1.65,whiteSpace:"pre-wrap",wordBreak:"break-word",border:m.role==="assistant"?`1px solid ${C.border}`:"none"}}>{m.text}</div>
+          </div>
+        ))}
+        {loading&&<div style={{display:"flex",gap:8}}><div style={{width:30,height:30,borderRadius:"50%",background:C.accentG,border:`1.5px solid ${C.accent}`,display:"flex",alignItems:"center",justifyContent:"center",fontSize:15}}>🤖</div><div style={{padding:"12px 16px",borderRadius:"18px 18px 18px 4px",background:C.hover,border:`1px solid ${C.border}`}}><div style={{display:"flex",gap:5}}>{[0,1,2].map(i=><div key={i} style={{width:7,height:7,borderRadius:"50%",background:C.accent,animation:"bounce 1s infinite",animationDelay:`${i*0.2}s`}}/>)}</div></div></div>}
+        <div ref={bottomRef}/>
+      </div>
+      {/* 빠른 질문 버튼 */}
+      <div style={{display:"flex",gap:6,flexWrap:"wrap",marginBottom:10}}>
+        {quickBtns.map(q=>(
+          <button key={q} onClick={()=>send(q)} style={{background:C.accentG,border:`1px solid ${C.accent}44`,borderRadius:20,padding:"5px 12px",color:C.accentL,fontSize:11,cursor:"pointer",fontWeight:600,fontFamily:"inherit"}}>{q}</button>
+        ))}
+      </div>
+      <div style={{display:"flex",gap:8}}>
+        <input value={input} onChange={e=>setInput(e.target.value)} onKeyDown={e=>e.key==="Enter"&&send()} placeholder="무엇이든 물어보세요..." style={{...IS,borderRadius:24,flex:1,padding:"11px 16px"}}/>
+        <button onClick={()=>send()} disabled={loading} style={{background:C.accent,border:"none",borderRadius:24,padding:"11px 20px",color:"#fff",cursor:"pointer",fontWeight:700,fontSize:14,opacity:loading?0.5:1,flexShrink:0}}>↑</button>
+      </div>
+    </div>
+  );
+}
+
+// ── 타임라인 컴포넌트 ─────────────────────────────────
+function Timeline({events}){
+  const td=getToday();
+  const todayEvs=events.filter(e=>e.date===td&&!e.done).sort((a,b)=>a.time.localeCompare(b.time));
+  const now=getNow();
+  const nextEv=todayEvs.find(e=>timeToMin(e.time)>now);
+  if(todayEvs.length===0)return<div style={{color:C.muted,fontSize:13,textAlign:"center",padding:"10px 0"}}>오늘 남은 일정이 없어요 🎉</div>;
+  return(
+    <div style={{display:"flex",flexDirection:"column",gap:0}}>
+      {todayEvs.map((e,i)=>{
+        const min=timeToMin(e.time);
+        const isPast=min<=now;
+        const isNext=e===nextEv;
+        return(
+          <div key={e.id} style={{display:"flex",gap:12,alignItems:"flex-start"}}>
+            <div style={{display:"flex",flexDirection:"column",alignItems:"center",width:36,flexShrink:0}}>
+              <div style={{width:10,height:10,borderRadius:"50%",background:isPast?C.muted:isNext?C.warning:C.accent,border:`2px solid ${isPast?C.muted:isNext?C.warning:C.accent}`,marginTop:4,flexShrink:0,boxShadow:isNext?`0 0 8px ${C.warning}88`:"none"}}/>
+              {i<todayEvs.length-1&&<div style={{width:2,height:32,background:C.border,marginTop:2}}/>}
+            </div>
+            <div style={{flex:1,paddingBottom:16,opacity:isPast?0.4:1}}>
+              <div style={{display:"flex",alignItems:"center",gap:8}}>
+                <span style={{fontSize:12,color:isNext?C.warning:C.muted,fontWeight:700,fontVariantNumeric:"tabular-nums"}}>{e.time}</span>
+                {isNext&&<span style={{fontSize:10,background:`${C.warning}22`,color:C.warning,padding:"1px 7px",borderRadius:8,fontWeight:700}}>다음</span>}
+              </div>
+              <div style={{fontSize:13,fontWeight:600,marginTop:2}}>{e.title}</div>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+// ── 이번 주 뷰 ───────────────────────────────────────
+function WeekView({events,onDateSelect}){
+  const td=getToday();
+  const d=new Date();
+  const day=d.getDay();
+  const weekDays=Array.from({length:7},(_,i)=>{
+    const dd=new Date(d);dd.setDate(d.getDate()-day+i);
+    return dd.toISOString().slice(0,10);
+  });
+  const dayLabels=["일","월","화","수","목","금","토"];
+  return(
+    <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)",gap:4}}>
+      {weekDays.map((date,i)=>{
+        const evs=events.filter(e=>e.date===date);
+        const isToday=date===td;
+        const hasDone=evs.length>0&&evs.every(e=>e.done);
+        return(
+          <div key={date} onClick={()=>onDateSelect(date)} style={{cursor:"pointer",textAlign:"center",padding:"8px 4px",borderRadius:12,background:isToday?C.accentG:C.hover,border:`1px solid ${isToday?C.accent:C.border}`,transition:"all 0.15s"}}>
+            <div style={{fontSize:10,color:i===0?"#f87171":i===6?"#7c9fff":C.muted,fontWeight:600,marginBottom:4}}>{dayLabels[i]}</div>
+            <div style={{fontSize:14,fontWeight:isToday?800:500,color:isToday?C.accentL:C.text}}>{new Date(date+"T00:00:00").getDate()}</div>
+            <div style={{marginTop:4,display:"flex",justifyContent:"center",gap:2,flexWrap:"wrap"}}>
+              {evs.slice(0,3).map((e,j)=>(
+                <div key={j} style={{width:5,height:5,borderRadius:"50%",background:hasDone?C.success:CAT[e.category]||C.accent}}/>
+              ))}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+// ── 검색 ─────────────────────────────────────────────
+function SearchView({events,todos,onClose}){
+  const [q,setQ]=useState("");
+  const lq=q.toLowerCase();
+  const foundEvs=q?events.filter(e=>e.title.includes(lq)||e.note?.includes(lq)||e.category.includes(lq)):[];
+  const foundTds=q?todos.filter(t=>t.text.includes(lq)):[];
+  return(
+    <Modal onClose={onClose} title="🔍 검색" wide>
+      <input autoFocus style={{...IS,marginBottom:14,fontSize:15}} placeholder="일정, 할 일 검색..." value={q} onChange={e=>setQ(e.target.value)}/>
+      {q&&foundEvs.length===0&&foundTds.length===0&&<div style={{color:C.muted,textAlign:"center",padding:"20px 0",fontSize:13}}>검색 결과가 없어요</div>}
+      {foundEvs.length>0&&<>
+        <div style={{fontSize:12,color:C.muted,fontWeight:700,marginBottom:8}}>📅 일정 {foundEvs.length}개</div>
+        {foundEvs.map(e=>(
+          <div key={e.id} style={{padding:"10px 14px",borderRadius:12,background:C.hover,marginBottom:6,borderLeft:`3px solid ${CAT[e.category]||C.accent}`}}>
+            <div style={{fontSize:13,fontWeight:700}}>{e.title}</div>
+            <div style={{fontSize:11,color:C.muted,marginTop:3}}>{fmtDate(e.date)} · {e.time} · {e.category}</div>
+          </div>
+        ))}
+      </>}
+      {foundTds.length>0&&<>
+        <div style={{fontSize:12,color:C.muted,fontWeight:700,marginBottom:8,marginTop:foundEvs.length>0?12:0}}>✅ 할 일 {foundTds.length}개</div>
+        {foundTds.map(t=>(
+          <div key={t.id} style={{padding:"10px 14px",borderRadius:12,background:C.hover,marginBottom:6,display:"flex",alignItems:"center",gap:10}}>
+            <div style={{width:8,height:8,borderRadius:"50%",background:pColor[t.priority],flexShrink:0}}/>
+            <div style={{fontSize:13,fontWeight:600,textDecoration:t.done?"line-through":"none",opacity:t.done?0.5:1}}>{t.text}</div>
+          </div>
+        ))}
+      </>}
+    </Modal>
+  );
+}
+
+// ── 메인 앱 ──────────────────────────────────────────
+function App(){
+  const saved=load();
+  const [events,setEvents]=useState(saved?.events||defEvents);
+  const [todos,setTodos]=useState(saved?.todos||defTodos);
+  const [tab,setTab]=useState("home");
+  const [selDate,setSelDate]=useState(getToday());
+  const [showAddEv,setShowAddEv]=useState(false);
+  const [showAddTd,setShowAddTd]=useState(false);
+  const [editEv,setEditEv]=useState(null);
+  const [editTd,setEditTd]=useState(null);
+  const [showSearch,setShowSearch]=useState(false);
+  const [showTdCal,setShowTdCal]=useState(false);
+  const [tdCalTodo,setTdCalTodo]=useState(null);
+  const [tdCalDate,setTdCalDate]=useState(getToday());
+  const [newEv,setNewEv]=useState({title:"",date:getToday(),time:"",category:"업무",note:"",pinned:false});
+  const [newTd,setNewTd]=useState({text:"",priority:"mid",date:""});
+  const [nextId,setNextId]=useState(500);
+  const [now,setNow]=useState(new Date());
+
+  // 1분마다 시간 업데이트
+  useEffect(()=>{const t=setInterval(()=>setNow(new Date()),60000);return()=>clearInterval(t);},[]);
+  useEffect(()=>{saveStorage(events,todos);},[events,todos]);
+
+  const td=getToday();
+  const todayEvs=events.filter(e=>e.date===td).sort((a,b)=>a.time.localeCompare(b.time));
+  const selEvs=events.filter(e=>e.date===selDate).sort((a,b)=>a.time.localeCompare(b.time));
+  const upcoming=events.filter(e=>e.date>td&&!e.done).sort((a,b)=>a.date.localeCompare(b.date)||a.time.localeCompare(b.time));
+  const doneTds=todos.filter(t=>t.done);
+  const pendTds=todos.filter(t=>!t.done);
+  const overdueTds=pendTds.filter(t=>t.date&&t.date<td);
+  const todayRemaining=todayEvs.filter(e=>!e.done&&timeToMin(e.time)>getNow()).length;
+
+  const toggleEv=id=>setEvents(ev=>ev.map(e=>e.id===id?{...e,done:!e.done}:e));
+  const deleteEv=id=>setEvents(ev=>ev.filter(e=>e.id!==id));
+  const addEv=()=>{if(!newEv.title.trim())return;setEvents(ev=>[...ev,{...newEv,id:nextId,done:false}]);setNextId(n=>n+1);setNewEv({title:"",date:getToday(),time:"",category:"업무",note:"",pinned:false});setShowAddEv(false);};
+  const saveEditEv=()=>{if(!editEv?.title.trim())return;setEvents(ev=>ev.map(e=>e.id===editEv.id?{...editEv}:e));setEditEv(null);};
+  const toggleTd=id=>setTodos(t=>t.map(td=>td.id===id?{...td,done:!td.done}:td));
+  const deleteTd=id=>setTodos(t=>t.filter(td=>td.id!==id));
+  const addTd=()=>{if(!newTd.text.trim())return;setTodos(t=>[...t,{...newTd,id:nextId,done:false,date:newTd.date||null}]);setNextId(n=>n+1);setNewTd({text:"",priority:"mid",date:""});setShowAddTd(false);};
+  const saveEditTd=()=>{if(!editTd?.text.trim())return;setTodos(t=>t.map(td=>td.id===editTd.id?{...editTd}:td));setEditTd(null);};
+
+  const catIcon=cat=>cat==="회의"?"👥":cat==="마감"?"🔥":cat==="개인"?"🧘":cat==="기타"?"📎":"💼";
+  const ddayLabel=s=>{const d=dday(s);return d===0?"D-Day":d>0?`D-${d}`:`D+${Math.abs(d)}`;};
+
+  return(
+    <div style={{minHeight:"100vh",background:C.bg,color:C.text,paddingBottom:80}}>
+
+      {/* ── 홈 ─────────────────────────────────────── */}
+      {tab==="home"&&(
+        <div style={{padding:"0 0 8px"}}>
+          {/* 상단 헤더 */}
+          <div style={{padding:"20px 20px 16px",background:`linear-gradient(180deg,${C.surface} 0%,${C.bg} 100%)`,borderBottom:`1px solid ${C.border}`}}>
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start"}}>
+              <div>
+                <div style={{fontSize:12,color:C.muted,marginBottom:4}}>{now.toLocaleDateString("ko-KR",{year:"numeric",month:"long",day:"numeric",weekday:"long"})}</div>
+                <div style={{fontSize:22,fontWeight:900,letterSpacing:"-0.5px"}}>
+                  안녕하세요 👋
+                </div>
+                <div style={{fontSize:13,color:C.muted,marginTop:4}}>
+                  {todayRemaining>0?`오늘 일정 ${todayRemaining}개 남았어요`:"오늘 모든 일정 완료! 🎉"}
+                </div>
+              </div>
+              <button onClick={()=>setShowSearch(true)} style={{background:C.hover,border:`1px solid ${C.border}`,borderRadius:12,padding:"9px 12px",color:C.sub,cursor:"pointer",fontSize:16}}>🔍</button>
+            </div>
+          </div>
+
+          <div style={{padding:"16px 20px",display:"flex",flexDirection:"column",gap:16,animation:"fadeUp 0.3s ease"}}>
+
+            {/* 이번 주 */}
+            <div style={CS}>
+              <div style={{fontWeight:700,fontSize:14,marginBottom:12,color:C.sub}}>이번 주</div>
+              <WeekView events={events} onDateSelect={d=>{setSelDate(d);setTab("calendar");}}/>
+            </div>
+
+            {/* 오늘 타임라인 */}
+            <div style={CS}>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:14}}>
+                <div style={{fontWeight:700,fontSize:14,color:C.sub}}>오늘 타임라인</div>
+                <div style={{fontSize:12,color:C.muted}}>{now.toLocaleTimeString("ko-KR",{hour:"2-digit",minute:"2-digit"})}</div>
+              </div>
+              <Timeline events={events}/>
+            </div>
+
+            {/* 다가오는 주요 일정 */}
+            {upcoming.filter(e=>e.pinned||e.category==="마감").length>0&&(
+              <div style={CS}>
+                <div style={{fontWeight:700,fontSize:14,color:C.sub,marginBottom:12}}>📌 놓치면 안 되는 일정</div>
+                {upcoming.filter(e=>e.pinned||e.category==="마감").slice(0,3).map(e=>{
+                  const dd=dday(e.date);
+                  return(
+                    <div key={e.id} style={{display:"flex",gap:12,alignItems:"center",padding:"10px 14px",borderRadius:12,background:C.hover,marginBottom:8,borderLeft:`3px solid ${dd<=1?C.danger:CAT[e.category]||C.accent}`}}>
+                      <div style={{fontSize:20}}>{catIcon(e.category)}</div>
+                      <div style={{flex:1}}>
+                        <div style={{fontSize:13,fontWeight:700}}>{e.title}</div>
+                        <div style={{fontSize:11,color:C.muted,marginTop:2}}>{fmtDate(e.date)} · {e.time}</div>
+                      </div>
+                      <div style={{fontSize:11,fontWeight:800,padding:"3px 10px",borderRadius:8,background:dd<=1?`${C.danger}22`:dd<=3?`${C.warning}22`:`${C.accent}22`,color:dd<=1?C.danger:dd<=3?C.warning:C.accent}}>{ddayLabel(e.date)}</div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* 긴급 할 일 */}
+            {(overdueTds.length>0||pendTds.filter(t=>t.priority==="high").length>0)&&(
+              <div style={CS}>
+                <div style={{fontWeight:700,fontSize:14,color:C.sub,marginBottom:12}}>🔥 긴급 할 일</div>
+                {[...overdueTds,...pendTds.filter(t=>t.priority==="high"&&!overdueTds.includes(t))].slice(0,4).map(t=>(
+                  <div key={t.id} onClick={()=>toggleTd(t.id)} style={{display:"flex",gap:10,alignItems:"center",padding:"10px 14px",borderRadius:12,background:C.hover,marginBottom:6,cursor:"pointer"}}>
+                    <div style={{width:20,height:20,borderRadius:6,border:`2px solid ${overdueTds.includes(t)?C.danger:C.warning}`,background:"transparent",flexShrink:0}}/>
+                    <div style={{flex:1}}>
+                      <div style={{fontSize:13,fontWeight:600}}>{t.text}</div>
+                      {t.date&&<div style={{fontSize:11,color:overdueTds.includes(t)?C.danger:C.muted,marginTop:2}}>{overdueTds.includes(t)?"⚠️ 기한 지남":fmtDate(t.date)}</div>}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ── 캘린더 ─────────────────────────────────── */}
+      {tab==="calendar"&&(
+        <div style={{padding:"16px 20px",animation:"fadeUp 0.3s ease"}}>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:16}}>
+            <div style={{fontWeight:800,fontSize:18}}>캘린더</div>
+            <button onClick={()=>setShowAddEv(true)} style={{background:C.accent,border:"none",borderRadius:12,padding:"9px 16px",color:"#fff",cursor:"pointer",fontWeight:700,fontSize:13}}>+ 추가</button>
+          </div>
+          <div style={{...CS,marginBottom:14}}>
+            <CalMini events={events} sel={selDate} onSel={setSelDate}/>
+          </div>
+          <div style={{fontWeight:700,fontSize:14,color:C.sub,marginBottom:10}}>{fmtDate(selDate)}</div>
+          {selEvs.length===0
+            ?<div style={{color:C.muted,textAlign:"center",padding:"32px 0",fontSize:14,background:C.card,borderRadius:16,border:`1px solid ${C.border}`}}>일정 없음<br/><span style={{fontSize:12,color:C.muted}}>+ 추가 버튼으로 일정을 만들어보세요</span></div>
+            :selEvs.map(e=>(
+              <div key={e.id} className="ev-row" style={{display:"flex",gap:12,padding:"14px 16px",borderRadius:14,background:C.card,marginBottom:8,borderLeft:`4px solid ${CAT[e.category]||C.accent}`,border:`1px solid ${C.border}`,borderLeftWidth:4,opacity:e.done?0.45:1,transition:"all 0.15s"}}>
+                <div style={{textAlign:"center",minWidth:42}}>
+                  <div style={{fontSize:14,fontWeight:800,color:C.accentL}}>{e.time}</div>
+                  {e.pinned&&<div style={{fontSize:10,marginTop:2}}>📌</div>}
+                </div>
+                <div style={{flex:1}}>
+                  <div style={{fontSize:14,fontWeight:700}}>{e.title}</div>
+                  {e.note&&<div style={{fontSize:12,color:C.muted,marginTop:2}}>{e.note}</div>}
+                  <div style={{marginTop:8,display:"flex",gap:6,flexWrap:"wrap",alignItems:"center"}}>
+                    <span style={{fontSize:10,padding:"2px 8px",borderRadius:6,background:`${CAT[e.category]}22`,color:CAT[e.category],fontWeight:600}}>{e.category}</span>
+                    <button onClick={()=>toggleEv(e.id)} style={{background:e.done?`${C.success}22`:"transparent",border:`1px solid ${e.done?C.success:C.border}`,borderRadius:6,padding:"2px 8px",color:e.done?C.success:C.muted,cursor:"pointer",fontSize:11,fontFamily:"inherit"}}>{e.done?"✓ 완료":"완료"}</button>
+                    <button onClick={()=>setEditEv({...e})} style={{background:`${C.warning}18`,border:`1px solid ${C.warning}44`,borderRadius:6,padding:"2px 8px",color:C.warning,cursor:"pointer",fontSize:11,fontFamily:"inherit"}}>✏️ 수정</button>
+                    <button onClick={()=>deleteEv(e.id)} style={{background:"none",border:"none",color:C.danger,cursor:"pointer",fontSize:12,fontFamily:"inherit"}}>삭제</button>
+                  </div>
+                </div>
+              </div>
+            ))
+          }
+        </div>
+      )}
+
+      {/* ── 할 일 ─────────────────────────────────── */}
+      {tab==="todos"&&(
+        <div style={{padding:"16px 20px",animation:"fadeUp 0.3s ease"}}>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:16}}>
+            <div style={{fontWeight:800,fontSize:18}}>할 일</div>
+            <button onClick={()=>setShowAddTd(true)} style={{background:C.accent,border:"none",borderRadius:12,padding:"9px 16px",color:"#fff",cursor:"pointer",fontWeight:700,fontSize:13}}>+ 추가</button>
+          </div>
+          {/* 진행률 */}
+          <div style={{...CS,marginBottom:14}}>
+            <div style={{display:"flex",justifyContent:"space-between",marginBottom:8}}>
+              <span style={{fontSize:13,fontWeight:600}}>전체 진행률</span>
+              <span style={{fontSize:13,color:C.accentL,fontWeight:700}}>{todos.length?Math.round(doneTds.length/todos.length*100):0}%</span>
+            </div>
+            <div style={{height:8,background:C.border,borderRadius:8,overflow:"hidden"}}>
+              <div style={{height:"100%",borderRadius:8,background:`linear-gradient(90deg,${C.accent},${C.teal})`,width:`${todos.length?(doneTds.length/todos.length*100):0}%`,transition:"width 0.5s"}}/>
+            </div>
+            <div style={{fontSize:11,color:C.muted,marginTop:6}}>{doneTds.length}개 완료 · {pendTds.length}개 남음</div>
+          </div>
+          {/* 기한 지난 것 먼저 */}
+          {overdueTds.length>0&&(
+            <div style={{fontSize:12,color:C.danger,fontWeight:700,marginBottom:8,display:"flex",alignItems:"center",gap:4}}>⚠️ 기한 지난 할 일 {overdueTds.length}개</div>
+          )}
+          <div style={{display:"flex",flexDirection:"column",gap:8}}>
+            {todos.map(t=>{
+              const isOver=t.date&&t.date<td&&!t.done;
+              return(
+                <div key={t.id} style={{...CS,display:"flex",alignItems:"center",gap:12,padding:"13px 16px",opacity:t.done?0.45:1,transition:"all 0.2s",border:`1px solid ${isOver?C.danger+"44":C.border}`}}>
+                  <div onClick={()=>toggleTd(t.id)} style={{width:24,height:24,borderRadius:7,border:`2px solid ${t.done?C.success:pColor[t.priority]}`,background:t.done?C.success:"transparent",display:"flex",alignItems:"center",justifyContent:"center",cursor:"pointer",color:"#fff",fontSize:14,flexShrink:0}}>{t.done?"✓":""}</div>
+                  <div style={{flex:1,minWidth:0}}>
+                    <div style={{fontSize:14,fontWeight:600,textDecoration:t.done?"line-through":"none",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{t.text}</div>
+                    {t.date&&<div style={{fontSize:11,color:isOver?C.danger:C.muted,marginTop:2}}>{isOver?"⚠️ "+fmtDate(t.date):"📅 "+fmtDate(t.date)}</div>}
+                  </div>
+                  <div style={{fontSize:10,padding:"3px 9px",borderRadius:8,background:`${pColor[t.priority]}22`,color:pColor[t.priority],fontWeight:700,flexShrink:0}}>{pLabel[t.priority]}</div>
+                  <button onClick={()=>{setTdCalTodo(t);setTdCalDate(t.date||getToday());setShowTdCal(true);}} style={{background:`${C.teal}18`,border:`1px solid ${C.teal}44`,borderRadius:8,padding:"5px 8px",color:C.teal,cursor:"pointer",fontSize:13,flexShrink:0,fontFamily:"inherit"}}>📅</button>
+                  <button onClick={()=>setEditTd({...t})} style={{background:`${C.warning}18`,border:`1px solid ${C.warning}44`,borderRadius:8,padding:"5px 8px",color:C.warning,cursor:"pointer",fontSize:13,flexShrink:0,fontFamily:"inherit"}}>✏️</button>
+                  <button onClick={()=>deleteTd(t.id)} style={{background:"none",border:"none",color:C.muted,cursor:"pointer",fontSize:22,lineHeight:1,flexShrink:0}}>×</button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* ── AI ─────────────────────────────────────── */}
+      {tab==="ai"&&(
+        <div style={{padding:"16px 20px",height:"calc(100vh - 80px)",display:"flex",flexDirection:"column",animation:"fadeUp 0.3s ease"}}>
+          <div style={{fontWeight:800,fontSize:18,marginBottom:16,display:"flex",alignItems:"center",gap:8}}>
+            🤖 AI 비서
+            <span style={{fontSize:11,color:C.success,fontWeight:600}}>● 온라인</span>
+          </div>
+          <div style={{...CS,flex:1,display:"flex",flexDirection:"column",overflow:"hidden"}}>
+            <AiChat events={events} todos={todos}/>
+          </div>
+        </div>
+      )}
+
+      {/* ── 하단 네비바 ───────────────────────────── */}
+      <nav className="nav-bar">
+        {[
+          {k:"home",i:"🏠",l:"홈",badge:todayRemaining},
+          {k:"calendar",i:"📅",l:"캘린더",badge:0},
+          {k:"todos",i:"✅",l:"할 일",badge:overdueTds.length},
+          {k:"ai",i:"🤖",l:"AI 비서",badge:0},
+        ].map(t=>(
+          <button key={t.k} className={`nav-item${tab===t.k?" active":""}`} onClick={()=>setTab(t.k)}>
+            <div style={{position:"relative",display:"inline-block"}}>
+              <span style={{fontSize:22}}>{t.i}</span>
+              {t.badge>0&&<span className="nav-badge">{t.badge}</span>}
+            </div>
+            <span style={{fontSize:10,fontWeight:tab===t.k?700:500}}>{t.l}</span>
+          </button>
+        ))}
+      </nav>
+
+      {/* ── 모달들 ─────────────────────────────────── */}
+      {showSearch&&<SearchView events={events} todos={todos} onClose={()=>setShowSearch(false)}/>}
+
+      {showAddEv&&(
+        <Modal onClose={()=>setShowAddEv(false)} title="새 일정 추가">
+          <div style={{display:"flex",flexDirection:"column",gap:10}}>
+            <input style={IS} placeholder="일정 제목 *" value={newEv.title} onChange={e=>setNewEv(n=>({...n,title:e.target.value}))}/>
+            <div style={{display:"flex",gap:8}}>
+              <input type="date" style={{...IS,flex:1}} value={newEv.date} onChange={e=>setNewEv(n=>({...n,date:e.target.value}))}/>
+              <input type="time" style={{...IS,flex:1}} value={newEv.time} onChange={e=>setNewEv(n=>({...n,time:e.target.value}))}/>
+            </div>
+            <select style={IS} value={newEv.category} onChange={e=>setNewEv(n=>({...n,category:e.target.value}))}>
+              {Object.keys(CAT).map(c=><option key={c}>{c}</option>)}
+            </select>
+            <input style={IS} placeholder="메모 (선택)" value={newEv.note} onChange={e=>setNewEv(n=>({...n,note:e.target.value}))}/>
+            <label style={{display:"flex",alignItems:"center",gap:8,cursor:"pointer",fontSize:13,color:C.sub}}>
+              <input type="checkbox" checked={newEv.pinned} onChange={e=>setNewEv(n=>({...n,pinned:e.target.checked}))} style={{width:18,height:18,accentColor:C.warning}}/>
+              📌 중요 일정으로 고정
+            </label>
+            <div style={{display:"flex",gap:8,marginTop:4}}>
+              <button onClick={()=>setShowAddEv(false)} style={{flex:1,background:C.hover,border:`1px solid ${C.border}`,borderRadius:12,padding:12,color:C.muted,cursor:"pointer",fontFamily:"inherit"}}>취소</button>
+              <button onClick={addEv} style={{flex:1,background:C.accent,border:"none",borderRadius:12,padding:12,color:"#fff",cursor:"pointer",fontWeight:700,fontFamily:"inherit"}}>추가</button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {showAddTd&&(
+        <Modal onClose={()=>setShowAddTd(false)} title="새 할 일 추가">
+          <div style={{display:"flex",flexDirection:"column",gap:10}}>
+            <input style={IS} placeholder="할 일 내용 *" value={newTd.text} onChange={e=>setNewTd(n=>({...n,text:e.target.value}))}/>
+            <select style={IS} value={newTd.priority} onChange={e=>setNewTd(n=>({...n,priority:e.target.value}))}>
+              <option value="high">🔴 긴급</option>
+              <option value="mid">🟡 보통</option>
+              <option value="low">🟢 여유</option>
+            </select>
+            <div style={{display:"flex",alignItems:"center",gap:8}}>
+              <label style={{fontSize:13,color:C.muted,flexShrink:0}}>마감일</label>
+              <input type="date" style={IS} value={newTd.date} onChange={e=>setNewTd(n=>({...n,date:e.target.value}))}/>
+            </div>
+            <div style={{display:"flex",gap:8,marginTop:4}}>
+              <button onClick={()=>setShowAddTd(false)} style={{flex:1,background:C.hover,border:`1px solid ${C.border}`,borderRadius:12,padding:12,color:C.muted,cursor:"pointer",fontFamily:"inherit"}}>취소</button>
+              <button onClick={addTd} style={{flex:1,background:C.accent,border:"none",borderRadius:12,padding:12,color:"#fff",cursor:"pointer",fontWeight:700,fontFamily:"inherit"}}>추가</button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {editEv&&(
+        <Modal onClose={()=>setEditEv(null)} title="✏️ 일정 수정">
+          <div style={{display:"flex",flexDirection:"column",gap:10}}>
+            <input style={IS} value={editEv.title} onChange={e=>setEditEv(v=>({...v,title:e.target.value}))}/>
+            <div style={{display:"flex",gap:8}}>
+              <input type="date" style={{...IS,flex:1}} value={editEv.date} onChange={e=>setEditEv(v=>({...v,date:e.target.value}))}/>
+              <input type="time" style={{...IS,flex:1}} value={editEv.time} onChange={e=>setEditEv(v=>({...v,time:e.target.value}))}/>
+            </div>
+            <select style={IS} value={editEv.category} onChange={e=>setEditEv(v=>({...v,category:e.target.value}))}>
+              {Object.keys(CAT).map(c=><option key={c}>{c}</option>)}
+            </select>
+            <input style={IS} placeholder="메모" value={editEv.note||""} onChange={e=>setEditEv(v=>({...v,note:e.target.value}))}/>
+            <label style={{display:"flex",alignItems:"center",gap:8,cursor:"pointer",fontSize:13,color:C.sub}}>
+              <input type="checkbox" checked={!!editEv.pinned} onChange={e=>setEditEv(v=>({...v,pinned:e.target.checked}))} style={{width:18,height:18,accentColor:C.warning}}/>
+              📌 중요 일정 고정
+            </label>
+            <div style={{display:"flex",gap:8,marginTop:4}}>
+              <button onClick={()=>setEditEv(null)} style={{flex:1,background:C.hover,border:`1px solid ${C.border}`,borderRadius:12,padding:12,color:C.muted,cursor:"pointer",fontFamily:"inherit"}}>취소</button>
+              <button onClick={saveEditEv} style={{flex:1,background:`linear-gradient(135deg,${C.warning},${C.accent})`,border:"none",borderRadius:12,padding:12,color:"#fff",cursor:"pointer",fontWeight:700,fontFamily:"inherit"}}>저장</button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {editTd&&(
+        <Modal onClose={()=>setEditTd(null)} title="✏️ 할 일 수정">
+          <div style={{display:"flex",flexDirection:"column",gap:10}}>
+            <input style={IS} value={editTd.text} onChange={e=>setEditTd(v=>({...v,text:e.target.value}))}/>
+            <select style={IS} value={editTd.priority} onChange={e=>setEditTd(v=>({...v,priority:e.target.value}))}>
+              <option value="high">🔴 긴급</option>
+              <option value="mid">🟡 보통</option>
+              <option value="low">🟢 여유</option>
+            </select>
+            <div style={{display:"flex",alignItems:"center",gap:8}}>
+              <label style={{fontSize:13,color:C.muted,flexShrink:0}}>마감일</label>
+              <input type="date" style={IS} value={editTd.date||""} onChange={e=>setEditTd(v=>({...v,date:e.target.value||null}))}/>
+            </div>
+            <div style={{display:"flex",gap:8,marginTop:4}}>
+              <button onClick={()=>setEditTd(null)} style={{flex:1,background:C.hover,border:`1px solid ${C.border}`,borderRadius:12,padding:12,color:C.muted,cursor:"pointer",fontFamily:"inherit"}}>취소</button>
+              <button onClick={saveEditTd} style={{flex:1,background:`linear-gradient(135deg,${C.warning},${C.accent})`,border:"none",borderRadius:12,padding:12,color:"#fff",cursor:"pointer",fontWeight:700,fontFamily:"inherit"}}>저장</button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {showTdCal&&tdCalTodo&&(
+        <Modal onClose={()=>setShowTdCal(false)} title={`📅 "${tdCalTodo.text}"`} wide>
+          <CalMini events={events} sel={tdCalDate} onSel={setTdCalDate}/>
+          <div style={{marginTop:14,borderTop:`1px solid ${C.border}`,paddingTop:14}}>
+            <div style={{fontSize:13,fontWeight:700,color:C.accentL,marginBottom:10}}>{fmtDate(tdCalDate)} 일정</div>
+            {events.filter(e=>e.date===tdCalDate).length===0
+              ?<div style={{color:C.muted,fontSize:13,textAlign:"center",padding:"14px 0"}}>이 날은 일정이 없어요</div>
+              :events.filter(e=>e.date===tdCalDate).sort((a,b)=>a.time.localeCompare(b.time)).map(e=>(
+                <div key={e.id} style={{display:"flex",gap:10,alignItems:"center",padding:"8px 12px",borderRadius:10,background:C.hover,marginBottom:6,borderLeft:`3px solid ${CAT[e.category]||C.accent}`}}>
+                  <div style={{fontSize:12,fontWeight:700,color:C.accentL,minWidth:36}}>{e.time}</div>
+                  <div style={{flex:1}}>
+                    <div style={{fontSize:13,fontWeight:600,textDecoration:e.done?"line-through":"none",opacity:e.done?0.5:1}}>{e.title}</div>
+                    {e.note&&<div style={{fontSize:11,color:C.muted}}>{e.note}</div>}
+                  </div>
+                  <div style={{fontSize:10,padding:"2px 7px",borderRadius:5,background:`${CAT[e.category]}22`,color:CAT[e.category],fontWeight:600}}>{e.category}</div>
+                </div>
+              ))
+            }
+          </div>
+          <button onClick={()=>{setTodos(t=>t.map(td=>td.id===tdCalTodo.id?{...td,date:tdCalDate}:td));setShowTdCal(false);}} style={{marginTop:12,width:"100%",background:`linear-gradient(135deg,${C.teal},${C.accent})`,border:"none",borderRadius:12,padding:13,color:"#fff",cursor:"pointer",fontWeight:700,fontSize:14,fontFamily:"inherit"}}>
+            이 날짜로 마감일 지정
+          </button>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+</script>
+</body>
+</html>
